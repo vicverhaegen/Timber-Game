@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Timber! 🌲</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="topbar">
+  <div class="stat" id="stat-money" title="Money — earned by selling goods at the Depot">💰 <span>0</span></div>
+  <div class="stat" id="stat-rp" title="Research Points — spend in the Research panel">🔬 <span>0</span></div>
+  <div class="stat" id="stat-trees" title="Living trees in the forest">🌲 <span>0</span></div>
+  <div class="spacer"></div>
+  <button id="btn-research" title="Open research (E)">🔬 Research</button>
+  <button id="btn-mute" title="Toggle sound">🔊</button>
+  <button id="btn-newgame" title="Erase save and start over">↺ New game</button>
+</div>
+
+<div id="hint"></div>
+<div id="milestone"></div>
+<div id="toast"></div>
+<canvas id="minimap" width="160" height="120"></canvas>
+<div id="toolbar"></div>
+<div id="tooltip"></div>
+
+<div id="victory" class="hidden">
+  <div class="vic-box">
+    <h1>🏆 Master Lumberman!</h1>
+    <p>You completed every milestone and shipped luxury furniture to the world —<br>and the forest still stands. 🌲</p>
+    <button id="btn-keep-playing">Keep playing</button>
+  </div>
+</div>
+
+<div id="research-modal" class="hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2>🔬 Research</h2>
+      <div id="research-rp">0 RP</div>
+      <button id="btn-close-research">✕</button>
+    </div>
+    <div id="tech-grid"></div>
+  </div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
