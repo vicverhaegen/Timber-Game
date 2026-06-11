@@ -24,6 +24,7 @@ const ITEMS = {
 const BUILDINGS = {
   belt:      { name: 'Belt',           emoji: '➡️', cost: 5,   desc: 'Moves items. Drag to paint, R to rotate.' },
   splitter:  { name: 'Splitter',       emoji: '🔀', cost: 25,  desc: 'Sends incoming items alternately out its left and right sides.' },
+  merger:    { name: 'Merger',         emoji: '🔃', cost: 25,  desc: 'Combines items arriving from any side onto one output belt (its arrow side).' },
   storage:   { name: 'Storage Crate',  emoji: '🧺', cost: 60,  desc: 'Buffers up to 8 items, then passes them onward from its arrow side.' },
   hut:       { name: 'Lumberjack Hut', emoji: '🪓', cost: 60,  desc: 'A worker chops mature trees nearby and brings back logs. Ejects logs from its arrow side.' },
   sawmill:   { name: 'Sawmill',        emoji: '🪚', cost: 90,  desc: '1 log → 2 planks.', recipe: { in: { log: 1 }, out: { plank: 2 }, time: 3 } },
@@ -46,9 +47,11 @@ const TECHS = {
   axes:      { name: 'Sharp Axes',     emoji: '🪓', cost: 50, desc: 'Lumberjacks chop and walk 40% faster.', requires: [] },
   belt2:     { name: 'Fast Belts',     emoji: '⚡', cost: 60, desc: 'All belts move 70% faster.', requires: [] },
   growth:    { name: 'Fertilizer',     emoji: '🧪', cost: 55, desc: 'Trees grow through their stages 50% faster.', requires: [] },
+  market:    { name: 'Market Contracts', emoji: '📈', cost: 70, desc: 'Negotiate better deals: everything sells for 25% more.', requires: [] },
+  capacity:  { name: 'Bigger Buffers', emoji: '📦', cost: 45, desc: 'Storage holds 16, huts hold 10 logs, splitters & mergers queue 6.', requires: [] },
 };
 
-const TOOL_ORDER = ['belt', 'splitter', 'hut', 'sawmill', 'depot', 'storage', 'beamsaw', 'workshop', 'papermill', 'cooperage', 'finishing', 'forester'];
+const TOOL_ORDER = ['belt', 'splitter', 'merger', 'hut', 'sawmill', 'depot', 'storage', 'beamsaw', 'workshop', 'papermill', 'cooperage', 'finishing', 'forester'];
 const HUT_RADIUS = 9, FORESTER_RADIUS = 5;
 
 const MILESTONES = [
@@ -72,7 +75,7 @@ const state = {
   particles: [], floats: [],
   cam: { x: 0, y: 0, z: 1 },
   tool: null, toolDir: 0,
-  time: 0, sold: 0, muted: false,
+  time: 0, sold: 0, muted: false, paused: false,
   hintDone: {},
   soldBy: {}, msClaimed: 0, won: false,
 };
@@ -88,6 +91,15 @@ function hashNoise(x, y) { // deterministic per-tile noise for terrain detail
   let h = (x * 374761393 + y * 668265263) ^ 1274126177;
   h = (h ^ (h >> 13)) * 1103515245;
   return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+}
+function smoothNoise(x, y, scale) { // bilinear-interpolated hash noise for soft patches
+  const gx = x / scale, gy = y / scale;
+  const x0 = Math.floor(gx), y0 = Math.floor(gy);
+  const fx = gx - x0, fy = gy - y0;
+  const a = hashNoise(x0, y0), b = hashNoise(x0 + 1, y0);
+  const c = hashNoise(x0, y0 + 1), d = hashNoise(x0 + 1, y0 + 1);
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
 // ---------- audio ----------
@@ -150,6 +162,7 @@ function makeBuilding(type, x, y, dir) {
   if (type === 'hut') { b.buffer = 0; b.ejectT = 0; }
   if (type === 'forester') { b.plantT = rand(2, 5); }
   if (type === 'splitter') { b.q = []; b.flip = 0; b.ejectT = 0; }
+  if (type === 'merger') { b.q = []; b.ejectT = 0; }
   if (type === 'storage') { b.q = []; b.ejectT = 0; }
   return b;
 }
@@ -199,13 +212,13 @@ function acceptItem(x, y, itemType, fromDir) {
     b.item = { type: itemType, prog: 0, from: fromDir != null ? fromDir : b.dir };
     return true;
   }
-  if (b.type === 'splitter') {
-    if (b.q.length >= 3) return false;
+  if (b.type === 'splitter' || b.type === 'merger') {
+    if (b.q.length >= qCap()) return false;
     b.q.push(itemType);
     return true;
   }
   if (b.type === 'storage') {
-    if (b.q.length >= 8) return false;
+    if (b.q.length >= storageCap()) return false;
     b.q.push(itemType);
     return true;
   }
@@ -221,13 +234,19 @@ function acceptItem(x, y, itemType, fromDir) {
   return false;
 }
 
+// capacity-tech helpers
+const qCap = () => state.researched.capacity ? 6 : 3;
+const storageCap = () => state.researched.capacity ? 16 : 8;
+const hutCap = () => state.researched.capacity ? 10 : 5;
+
 function sellItem(type, x, y) {
   const it = ITEMS[type];
-  state.money += it.price;
+  const price = Math.round(it.price * (state.researched.market ? 1.25 : 1));
+  state.money += price;
   state.rp += it.rp;
   state.sold++;
   state.soldBy[type] = (state.soldBy[type] || 0) + 1;
-  addFloat(x + 0.5, y + 0.2, `+$${it.price}`, '#ffd76e');
+  addFloat(x + 0.5, y + 0.2, `+$${price}`, '#ffd76e');
   addFloat(x + 0.5, y - 0.35, `+${it.rp}🔬`, '#9fe0ff');
   sound('sell');
   checkMilestones();
@@ -299,7 +318,7 @@ function update(dt) {
       w.searchT -= dt;
       if (w.searchT <= 0) {
         w.searchT = 0.6;
-        if (w.hut.buffer < 5) {
+        if (w.hut.buffer < hutCap()) {
           const t = findTree(w.hut.x, w.hut.y);
           if (t >= 0) {
             state.trees.get(t).claimed = true;
@@ -329,7 +348,7 @@ function update(dt) {
       }
     } else if (w.st === 'return') {
       if (walkTo(w, w.tx, w.ty, speed * 0.85, dt)) {
-        w.hut.buffer = Math.min(5, w.hut.buffer + 1);
+        w.hut.buffer = Math.min(hutCap(), w.hut.buffer + 1);
         w.st = 'idle'; w.searchT = 0.2;
       }
     }
@@ -405,6 +424,12 @@ function update(dt) {
         else if (tryEject(b, b.q[0], second)) { b.q.shift(); }
         b.ejectT = 0.3;
       }
+    } else if (b.type === 'merger' && b.q.length > 0) {
+      b.ejectT -= dt;
+      if (b.ejectT <= 0) {
+        if (tryEject(b, b.q[0])) b.q.shift();
+        b.ejectT = 0.25;
+      }
     } else if (b.type === 'storage' && b.q.length > 0) {
       b.ejectT -= dt;
       if (b.ejectT <= 0) {
@@ -423,6 +448,12 @@ function update(dt) {
       if (acceptItem(b.x + dx, b.y + dy, b.item.type, b.dir)) b.item = null;
       else b.item.prog = 1;
     }
+  }
+
+  // cloud shadows drift east
+  for (const cl of clouds) {
+    cl.x += cl.vx * dt;
+    if (cl.x > MAP_W * TILE + 250) cl.x = -250;
   }
 
   // particles & floats
@@ -452,6 +483,17 @@ function findTree(hx, hy) {
   }
   return best;
 }
+
+// ---------- ambience ----------
+const clouds = [];
+for (let i = 0; i < 7; i++) {
+  clouds.push({
+    x: rand(-200, MAP_W * TILE + 200), y: rand(0, MAP_H * TILE),
+    s: rand(70, 150), vx: rand(7, 16),
+  });
+}
+// 0 at noon-bright, 1 at deepest night; full cycle every 4 minutes
+const nightAmount = () => (1 - Math.cos((state.time % 240) / 240 * Math.PI * 2)) / 2;
 
 // ---------- effects ----------
 function puff(x, y, color, n) {
@@ -485,11 +527,16 @@ function buildTerrain() {
   for (let y = 0; y < MAP_H; y++) {
     for (let x = 0; x < MAP_W; x++) {
       const n = hashNoise(x, y);
-      const g = 96 + Math.floor(n * 26);
-      t.fillStyle = `rgb(${52 + Math.floor(n * 14)},${g},${46 + Math.floor(n * 12)})`;
+      // soft sunlit-meadow patches blended over the base green
+      const meadow = clamp((smoothNoise(x + 31, y + 57, 9) - 0.55) * 2.2, 0, 1);
+      const r = Math.round(52 + n * 14 + meadow * 26);
+      const g = Math.round(96 + n * 26 + meadow * 18);
+      const bl = Math.round(46 + n * 12 - meadow * 8);
+      t.fillStyle = `rgb(${r},${g},${bl})`;
       t.fillRect(x * TILE, y * TILE, TILE, TILE);
       // speckles
       const n2 = hashNoise(x * 7 + 3, y * 5 + 1);
+      const n3 = hashNoise(x * 13 + 5, y * 11 + 7);
       if (n2 > 0.82) {
         t.fillStyle = 'rgba(255,255,255,0.10)';
         t.beginPath(); t.arc(x * TILE + n2 * 28, y * TILE + n * 28, 1.6, 0, 7); t.fill();
@@ -499,6 +546,22 @@ function buildTerrain() {
         t.fillStyle = ['#e8c95a', '#e87a9a', '#9ad1e8'][Math.floor(n * 3)];
         t.beginPath(); t.arc(fx, fy, 2.2, 0, 7); t.fill();
         t.fillStyle = '#f7efc9'; t.beginPath(); t.arc(fx, fy, 0.9, 0, 7); t.fill();
+      }
+      if (n3 > 0.9) { // grass tufts
+        const gx = x * TILE + 4 + n * 22, gy = y * TILE + 8 + n2 * 18;
+        t.strokeStyle = 'rgba(36,78,40,0.55)'; t.lineWidth = 1.3; t.lineCap = 'round';
+        t.beginPath();
+        t.moveTo(gx, gy + 4); t.lineTo(gx - 2, gy - 2);
+        t.moveTo(gx + 1, gy + 4); t.lineTo(gx + 1.5, gy - 3);
+        t.moveTo(gx + 2, gy + 4); t.lineTo(gx + 4, gy - 1);
+        t.stroke();
+      }
+      if (n3 < 0.03) { // pebbles
+        const rx = x * TILE + 8 + n * 16, ry = y * TILE + 10 + n2 * 14;
+        t.fillStyle = '#8b9088';
+        t.beginPath(); t.ellipse(rx, ry, 3.2, 2.4, n * 3, 0, 7); t.fill();
+        t.fillStyle = 'rgba(255,255,255,0.25)';
+        t.beginPath(); t.ellipse(rx - 0.8, ry - 0.8, 1.4, 1, n * 3, 0, 7); t.fill();
       }
     }
   }
@@ -542,6 +605,9 @@ function drawTree(c, px, py, stage, k) {
   }
   const s = [0, 0.55, 0.8, 1][stage];
   const trunkH = 12 * s + 4, canopyR = 11 * s + 3;
+  // soft ground shadow
+  c.fillStyle = 'rgba(0,0,0,0.16)';
+  c.beginPath(); c.ellipse(cx + 2, py + 28, canopyR * 0.9, canopyR * 0.34, 0, 0, 7); c.fill();
   c.fillStyle = '#6b4a26';
   c.fillRect(cx - 2.5 * s - 1, py + 28 - trunkH, 5 * s + 2, trunkH);
   const greens = stage === 3 ? ['#2e6b3e', '#3d8a4e', '#54a85e'] : ['#3d7a4a', '#54995e', '#6fb573'];
@@ -651,12 +717,18 @@ function drawBuilding(c, b, px, py, ghost) {
       drawDirArrow(c, b, px, py);
       return;
     }
-    // straight: animated chevrons
+    // straight: side rails + animated chevrons
     const [dx, dy] = DIRS[b.dir];
     const off = (state.time * speed) % 12;
     c.save();
     c.translate(px + TILE / 2, py + TILE / 2);
     c.rotate(Math.atan2(dy, dx));
+    c.strokeStyle = '#2c2c32'; c.lineWidth = 2;
+    c.beginPath();
+    c.moveTo(-13, -9.5); c.lineTo(13, -9.5);
+    c.moveTo(-13, 9.5); c.lineTo(13, 9.5);
+    c.stroke();
+    c.strokeStyle = ghost ? 'rgba(255,230,120,.8)' : '#d8c264';
     c.lineWidth = 2.4;
     for (let i = -1; i <= 1; i++) {
       const ax = i * 12 + off - 6;
@@ -678,6 +750,29 @@ function drawBuilding(c, b, px, py, ghost) {
       b.dir = d; drawDirArrow(c, b, px, py);
     }
     b.dir = saved;
+    // queued item shown on the hub
+    if (b.q && b.q.length > 0) drawItemIcon(c, b.q[0], px + 16, py + 14, 6);
+    return;
+  }
+  if (t === 'merger') {
+    c.fillStyle = '#5a5a64'; rr(c, px + 2, py + 2, TILE - 4, TILE - 4, 5); c.fill();
+    c.fillStyle = '#46464e'; rr(c, px + 5, py + 5, TILE - 10, TILE - 10, 4); c.fill();
+    // center hub
+    c.fillStyle = '#7ac4d8';
+    c.beginPath(); c.arc(px + 16, py + 16, 4.5, 0, 7); c.fill();
+    // small inward arrows on the three non-output sides
+    for (let d = 0; d < 4; d++) {
+      if (d === b.dir) continue;
+      const [ex, ey] = DIRS[d];
+      c.save();
+      c.translate(px + 16 + ex * 11, py + 16 + ey * 11);
+      c.rotate(Math.atan2(-ey, -ex));
+      c.fillStyle = 'rgba(160,220,235,0.9)';
+      c.beginPath(); c.moveTo(4, 0); c.lineTo(-3, -4); c.lineTo(-3, 4); c.closePath(); c.fill();
+      c.strokeStyle = 'rgba(20,40,50,0.7)'; c.lineWidth = 1; c.stroke();
+      c.restore();
+    }
+    drawDirArrow(c, b, px, py);
     // queued item shown on the hub
     if (b.q && b.q.length > 0) drawItemIcon(c, b.q[0], px + 16, py + 14, 6);
     return;
@@ -707,7 +802,7 @@ function drawBuilding(c, b, px, py, ghost) {
     if (b.q && b.q.length > 0) drawItemIcon(c, b.q[b.q.length - 1], px + 16, py + 13, 6);
     // fill bar
     c.fillStyle = 'rgba(0,0,0,0.5)'; rr(c, px + 5, py + 29, 22, 3, 1.5); c.fill();
-    c.fillStyle = '#d8c264'; rr(c, px + 5, py + 29, 22 * (b.q ? b.q.length / 8 : 0), 3, 1.5); c.fill();
+    c.fillStyle = '#d8c264'; rr(c, px + 5, py + 29, 22 * (b.q ? Math.min(1, b.q.length / storageCap()) : 0), 3, 1.5); c.fill();
     drawDirArrow(c, b, px, py);
     return;
   }
@@ -766,10 +861,10 @@ function drawBuilding(c, b, px, py, ghost) {
     c.fillStyle = 'rgba(0,0,0,0.5)'; rr(c, px + 5, py + 29, 22, 3, 1.5); c.fill();
     c.fillStyle = '#8fd17a'; rr(c, px + 5, py + 29, 22 * p, 3, 1.5); c.fill();
   }
-  // hut buffer pips
+  // hut buffer pips (wraps to a second row with Bigger Buffers)
   if (t === 'hut' && b.buffer > 0) {
     for (let i = 0; i < b.buffer; i++) {
-      drawItemIcon(c, 'log', px + 6 + i * 5, py + 31, 4);
+      drawItemIcon(c, 'log', px + 6 + (i % 5) * 5, py + 31 + Math.floor(i / 5) * 4, 4);
     }
   }
 }
@@ -830,9 +925,9 @@ function draw() {
     drawStump(c, tx * TILE, ty * TILE);
   }
 
-  // belts & splitters first (flat)
+  // belts, splitters & mergers first (flat)
   for (const b of state.buildings.values()) {
-    if (b.type !== 'belt' && b.type !== 'splitter') continue;
+    if (b.type !== 'belt' && b.type !== 'splitter' && b.type !== 'merger') continue;
     if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
     drawBuilding(c, b, b.x * TILE, b.y * TILE, false);
     if (b.type === 'belt' && b.item) {
@@ -851,7 +946,7 @@ function draw() {
     drawables.push({ y: ty * TILE + 28, f: () => drawTree(c, tx * TILE, ty * TILE, tr.stage, k) });
   }
   for (const b of state.buildings.values()) {
-    if (b.type === 'belt' || b.type === 'splitter') continue;
+    if (b.type === 'belt' || b.type === 'splitter' || b.type === 'merger') continue;
     if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
     drawables.push({ y: b.y * TILE + 28, f: () => drawBuilding(c, b, b.x * TILE, b.y * TILE, false) });
   }
@@ -860,6 +955,25 @@ function draw() {
   }
   drawables.sort((a, b) => a.y - b.y);
   for (const d of drawables) d.f();
+
+  // drifting cloud shadows
+  for (const cl of clouds) {
+    c.fillStyle = 'rgba(14,24,16,0.09)';
+    c.beginPath();
+    c.ellipse(cl.x, cl.y, cl.s, cl.s * 0.42, 0, 0, 7);
+    c.ellipse(cl.x - cl.s * 0.55, cl.y + cl.s * 0.12, cl.s * 0.55, cl.s * 0.26, 0, 0, 7);
+    c.ellipse(cl.x + cl.s * 0.5, cl.y + cl.s * 0.1, cl.s * 0.6, cl.s * 0.28, 0, 0, 7);
+    c.fill();
+  }
+
+  // hover highlight (when not building)
+  if (!state.tool && mouse.onMap && !mouse.panning) {
+    const { x, y } = screenToTile(mouse.sx, mouse.sy);
+    if (inMap(x, y) && (state.buildings.has(idx(x, y)) || state.trees.has(idx(x, y)))) {
+      c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 1.5;
+      rr(c, x * TILE + 1.5, y * TILE + 1.5, TILE - 3, TILE - 3, 4); c.stroke();
+    }
+  }
 
   // particles
   for (const p of state.particles) {
@@ -911,6 +1025,19 @@ function draw() {
     c.fillText(f.txt, f.x * TILE, f.y * TILE);
   }
   c.globalAlpha = 1;
+
+  // day/night tint over everything (subtle — never truly dark)
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  const dark = nightAmount();
+  const dusk = dark * (1 - dark) * 4; // peaks at dawn/dusk
+  if (dusk > 0.04) {
+    c.fillStyle = `rgba(255,150,70,${(dusk * 0.07).toFixed(3)})`;
+    c.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  if (dark > 0.03) {
+    c.fillStyle = `rgba(16,24,58,${(dark * 0.26).toFixed(3)})`;
+    c.fillRect(0, 0, canvas.width, canvas.height);
+  }
 }
 
 // ---------- input ----------
@@ -987,9 +1114,14 @@ function handlePlaceAt(sx, sy, opts) {
 addEventListener('keydown', e => {
   keys[e.key] = true;
   if (e.key === 'r' || e.key === 'R') state.toolDir = (state.toolDir + 1) % 4;
-  if (e.key === 'Escape') { setTool(null); toggleResearch(false); }
+  if (e.key === 'Escape') { setTool(null); toggleResearch(false); toggleHelp(false); }
   if (e.key === 'e' || e.key === 'E') toggleResearch();
   if (e.key === 'x' || e.key === 'X') setTool('demolish');
+  if (e.key === 'h' || e.key === 'H' || e.key === '?') toggleHelp();
+  if (e.key === 'p' || e.key === 'P') {
+    state.paused = !state.paused;
+    $('paused').classList.toggle('hidden', !state.paused);
+  }
   const n = parseInt(e.key);
   if (n >= 1 && n <= 9) {
     const avail = TOOL_ORDER.filter(t => !BUILDINGS[t].tech || state.researched[BUILDINGS[t].tech]);
@@ -1024,7 +1156,9 @@ function buildToolbar() {
     const btn = document.createElement('button');
     btn.className = 'tool-btn';
     btn.dataset.tool = t;
-    btn.innerHTML = `<span class="ico">${def.emoji}</span><span class="lbl">${def.name}</span><span class="cost">$${def.cost}</span>`;
+    const slot = tb.children.length + 1;
+    const keyChip = slot <= 9 ? `<span class="key">${slot}</span>` : '';
+    btn.innerHTML = `${keyChip}<span class="ico">${def.emoji}</span><span class="lbl">${def.name}</span><span class="cost">$${def.cost}</span>`;
     btn.title = def.desc;
     btn.onclick = () => setTool(state.tool === t ? null : t);
     tb.appendChild(btn);
@@ -1032,7 +1166,7 @@ function buildToolbar() {
   const dem = document.createElement('button');
   dem.className = 'tool-btn';
   dem.dataset.tool = 'demolish';
-  dem.innerHTML = `<span class="ico">🧨</span><span class="lbl">Demolish</span><span class="cost">50% back</span>`;
+  dem.innerHTML = `<span class="key">X</span><span class="ico">🧨</span><span class="lbl">Demolish</span><span class="cost">50% back</span>`;
   dem.title = 'Remove buildings (X). Refunds half the cost.';
   dem.onclick = () => setTool(state.tool === 'demolish' ? null : 'demolish');
   tb.appendChild(dem);
@@ -1075,9 +1209,18 @@ function toggleResearch(force) {
   if (show) buildTechGrid();
 }
 
+function toggleHelp(force) {
+  const m = $('help-modal');
+  const show = force !== undefined ? force : m.classList.contains('hidden');
+  m.classList.toggle('hidden', !show);
+}
+
 $('btn-research').onclick = () => toggleResearch();
 $('btn-close-research').onclick = () => toggleResearch(false);
 $('research-modal').addEventListener('mousedown', e => { if (e.target === $('research-modal')) toggleResearch(false); });
+$('btn-help').onclick = () => toggleHelp();
+$('btn-close-help').onclick = () => toggleHelp(false);
+$('help-modal').addEventListener('mousedown', e => { if (e.target === $('help-modal')) toggleHelp(false); });
 $('btn-mute').onclick = () => {
   state.muted = !state.muted;
   $('btn-mute').textContent = state.muted ? '🔇' : '🔊';
@@ -1099,18 +1242,18 @@ function updateTooltip() {
   if (b) {
     const def = BUILDINGS[b.type];
     html = `<b>${def.emoji} ${def.name}</b><br>${def.desc}`;
-    if (b.type === 'hut') html += `<br>Logs stored: ${b.buffer}/5`;
+    if (b.type === 'hut') html += `<br>Logs stored: ${b.buffer}/${hutCap()}`;
     if (def.recipe) {
       const ins = Object.entries(def.recipe.in).map(([k, n]) => `${ITEMS[k].name}: ${b.inputs[k] || 0}/${n}`).join(', ');
       html += `<br>Inputs — ${ins}<br>Output queue: ${b.outQ.length}`;
     }
     if (b.type === 'belt' && b.item) html += `<br>Carrying: ${ITEMS[b.item.type].name}`;
-    if (b.type === 'splitter') html += `<br>Queue: ${b.q.length}/3`;
+    if (b.type === 'splitter' || b.type === 'merger') html += `<br>Queue: ${b.q.length}/${qCap()}`;
     if (b.type === 'storage') {
       const tally = {};
       for (const q of b.q) tally[q] = (tally[q] || 0) + 1;
       const list = Object.entries(tally).map(([k, n]) => `${ITEMS[k].name} ×${n}`).join(', ');
-      html += `<br>Stored: ${b.q.length}/8${list ? ' — ' + list : ''}`;
+      html += `<br>Stored: ${b.q.length}/${storageCap()}${list ? ' — ' + list : ''}`;
     }
   } else if (tr) {
     const names = ['Sapling 🌱', 'Young tree', 'Growing tree', 'Mature tree 🌲 (choppable)'];
@@ -1127,6 +1270,7 @@ function updateHUD() {
   $('stat-money').querySelector('span').textContent = '$' + Math.floor(state.money);
   $('stat-rp').querySelector('span').textContent = state.rp + ' RP';
   $('stat-trees').querySelector('span').textContent = state.trees.size;
+  $('stat-sold').querySelector('span').textContent = state.sold;
   document.querySelectorAll('.tool-btn').forEach(b => {
     const t = b.dataset.tool;
     if (t && t !== 'demolish') b.classList.toggle('cantafford', state.money < BUILDINGS[t].cost);
@@ -1180,7 +1324,7 @@ function drawMinimap() {
   m.fillStyle = '#2a5232';
   for (const k of state.trees.keys()) m.fillRect((k % MAP_W) * 2, ((k / MAP_W) | 0) * 2, 2, 2);
   for (const b of state.buildings.values()) {
-    m.fillStyle = b.type === 'depot' ? '#ffd76e' : (b.type === 'belt' || b.type === 'splitter') ? '#9a9aa6' : '#d97b4a';
+    m.fillStyle = b.type === 'depot' ? '#ffd76e' : (b.type === 'belt' || b.type === 'splitter' || b.type === 'merger') ? '#9a9aa6' : '#d97b4a';
     m.fillRect(b.x * 2, b.y * 2, 2, 2);
   }
   const c = state.cam;
@@ -1275,7 +1419,7 @@ function frame(now) {
   lastT = now;
   dt = Math.min(dt, 0.1); // avoid huge steps when tab was hidden
   camKeys(dt);
-  update(dt);
+  if (!state.paused) update(dt);
   draw();
   updateHUD();
   if (Math.floor(state.time * 2) !== Math.floor((state.time - dt) * 2)) {

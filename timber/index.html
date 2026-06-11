@@ -13,11 +13,15 @@
   <div class="stat" id="stat-money" title="Money — earned by selling goods at the Depot">💰 <span>0</span></div>
   <div class="stat" id="stat-rp" title="Research Points — spend in the Research panel">🔬 <span>0</span></div>
   <div class="stat" id="stat-trees" title="Living trees in the forest">🌲 <span>0</span></div>
+  <div class="stat" id="stat-sold" title="Total items sold at the Depot">📦 <span>0</span></div>
   <div class="spacer"></div>
   <button id="btn-research" title="Open research (E)">🔬 Research</button>
+  <button id="btn-help" title="Help &amp; controls (H)">❓ Help</button>
   <button id="btn-mute" title="Toggle sound">🔊</button>
   <button id="btn-newgame" title="Erase save and start over">↺ New game</button>
 </div>
+
+<div id="paused" class="hidden">⏸ Paused — press <b>P</b> to resume</div>
 
 <div id="hint"></div>
 <div id="milestone"></div>
@@ -42,6 +46,52 @@
       <button id="btn-close-research">✕</button>
     </div>
     <div id="tech-grid"></div>
+  </div>
+</div>
+
+<div id="help-modal" class="hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2>❓ How to play</h2>
+      <button id="btn-close-help">✕</button>
+    </div>
+    <div id="help-body">
+      <div class="help-col">
+        <h3>🎮 Controls</h3>
+        <ul>
+          <li><b>Left click</b> — place selected building (drag to paint belts)</li>
+          <li><b>Right-drag / middle-drag</b> — pan the camera (<b>WASD</b> works too)</li>
+          <li><b>Scroll</b> — zoom</li>
+          <li><b>R</b> — rotate before placing &nbsp;·&nbsp; <b>1–9</b> — quick-select tools</li>
+          <li><b>X</b> — demolish &nbsp;·&nbsp; <b>E</b> — research &nbsp;·&nbsp; <b>P</b> — pause &nbsp;·&nbsp; <b>H</b> — this panel</li>
+        </ul>
+        <h3>🔁 Belt logistics</h3>
+        <ul>
+          <li><b>➡️ Belts</b> carry items in their arrow direction.</li>
+          <li><b>🔀 Splitter</b> — one line in, two lines out (alternating).</li>
+          <li><b>🔃 Merger</b> — feeds items from up to three sides onto one output line.</li>
+          <li><b>🧺 Storage</b> — buffers items to smooth out flow.</li>
+        </ul>
+      </div>
+      <div class="help-col">
+        <h3>🏭 Production chains</h3>
+        <ul>
+          <li>🪓 Hut chops trees → 🪵 <b>Logs</b></li>
+          <li>🪚 Sawmill: 1 log → 2 🟫 <b>Planks</b></li>
+          <li>🪵 Beam Saw: 2 logs → 1 🪜 <b>Beam</b></li>
+          <li>📄 Paper Mill: 1 log → 2 📄 <b>Paper</b></li>
+          <li>🔨 Workshop: 3 planks → 1 🪑 <b>Furniture</b></li>
+          <li>🛢️ Cooperage: 2 planks + 1 beam → 1 🛢️ <b>Barrel</b></li>
+          <li>🛋️ Finishing Shop: furniture + paper → 1 🛋️ <b>Luxury Furniture</b></li>
+          <li>📦 Sell anything at the <b>Export Depot</b> for money + research points.</li>
+        </ul>
+        <h3>🌲 Keep the forest alive</h3>
+        <ul>
+          <li>Trees regrow slowly on their own — the 🌱 <b>Forester</b> replants much faster.</li>
+          <li>Complete all milestones to win!</li>
+        </ul>
+      </div>
+    </div>
   </div>
 </div>
 
